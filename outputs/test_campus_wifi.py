@@ -1,7 +1,7 @@
 import unittest
-from unittest.mock import patch
-import campus_wifi as wifi
-import campus_auth as app
+from unittest.mock import MagicMock, patch
+import platforms.win.wlan as wifi
+import campus_core as app
 
 class SelectionTests(unittest.TestCase):
     def test_strongest_saved_campus(self):
@@ -19,44 +19,64 @@ class SelectionTests(unittest.TestCase):
         self.assertIsNone(wifi.choose([],None))
 
 class RecoveryTests(unittest.TestCase):
+    # Recovery is core logic now, so the Wi-Fi and portal collaborators are
+    # arguments instead of module attributes the test has to patch.
     def setUp(self):
-        patcher=patch.object(app,"campus_wifi_connected",return_value=False)
-        self.connected=patcher.start()
-        self.addCleanup(patcher.stop)
+        self.connected=False
+
+    def recover(self, stopped, ensure=None, login=None):
+        return app.recover_connection(stopped,ensure or MagicMock(),login or MagicMock(),
+                                      lambda: self.connected)
 
     def test_online_does_not_switch_or_login(self):
-        with patch.object(app,'internet_ok',return_value=True), patch.object(app,'ensure_campus_wifi') as connect, patch.object(app,'login_once') as login:
-            self.assertTrue(app.recover_connection(lambda:False))
+        connect,login=MagicMock(),MagicMock()
+        with patch.object(app,'internet_ok',return_value=True):
+            self.assertTrue(self.recover(lambda:False,connect,login))
             connect.assert_not_called(); login.assert_not_called()
     def test_wifi_before_portal(self):
         order=[]
-        with patch.object(app,'internet_ok',return_value=False), patch.object(app,'ensure_campus_wifi',side_effect=lambda _, **kwargs: order.append('wifi') or True), patch.object(app,'login_once',side_effect=lambda _:order.append('login') or True):
-            self.assertTrue(app.recover_connection(lambda:False))
+        connect=MagicMock(side_effect=lambda _:order.append('wifi') or True)
+        login=MagicMock(side_effect=lambda _:order.append('login') or True)
+        with patch.object(app,'internet_ok',return_value=False):
+            self.assertTrue(self.recover(lambda:False,connect,login))
         self.assertEqual(order,['wifi','login'])
     def test_wifi_recovers_without_login(self):
-        with patch.object(app,'internet_ok',side_effect=[False,True]), patch.object(app,'ensure_campus_wifi',return_value=True), patch.object(app,'login_once') as login:
-            self.assertTrue(app.recover_connection(lambda:False))
+        login=MagicMock()
+        with patch.object(app,'internet_ok',side_effect=[False,True]):
+            self.assertTrue(self.recover(lambda:False,MagicMock(return_value=True),login))
             login.assert_not_called()
     def test_failed_connection_skips_login(self):
-        with patch.object(app,'internet_ok',return_value=False), patch.object(app,'ensure_campus_wifi',return_value=False), patch.object(app,'login_once') as login:
-            self.assertFalse(app.recover_connection(lambda:False))
+        login=MagicMock()
+        with patch.object(app,'internet_ok',return_value=False):
+            self.assertFalse(self.recover(lambda:False,MagicMock(return_value=False),login))
             login.assert_not_called()
     def test_cancel_skips_network(self):
         with patch.object(app,'internet_ok') as check:
-            self.assertFalse(app.recover_connection(lambda:True))
+            self.assertFalse(self.recover(lambda:True))
             check.assert_not_called()
 
     def test_connected_campus_authenticates_without_reconnect(self):
-        self.connected.return_value=True
-        with patch.object(app,'internet_ok',return_value=False), patch.object(app,'login_once',return_value=True) as login, patch.object(app,'ensure_campus_wifi') as connect:
-            self.assertTrue(app.recover_connection(lambda:False))
+        self.connected=True
+        connect,login=MagicMock(),MagicMock(return_value=True)
+        with patch.object(app,'internet_ok',return_value=False):
+            self.assertTrue(self.recover(lambda:False,connect,login))
             login.assert_called_once(); connect.assert_not_called()
 
     def test_failed_login_preserves_wifi(self):
-        self.connected.return_value=True
-        with patch.object(app,'internet_ok',return_value=False), patch.object(app,'login_once',return_value=False) as login, patch.object(app,'ensure_campus_wifi',return_value=True) as connect:
-            self.assertFalse(app.recover_connection(lambda:False))
+        self.connected=True
+        connect,login=MagicMock(return_value=True),MagicMock(return_value=False)
+        with patch.object(app,'internet_ok',return_value=False):
+            self.assertFalse(self.recover(lambda:False,connect,login))
             login.assert_called_once(); connect.assert_not_called()
+
+    def test_form_timeout_keeps_campus_connection(self):
+        # The portal form never became usable: the attempt fails, but the
+        # working association is left alone so the next cycle can retry.
+        self.connected=True
+        connect,login=MagicMock(return_value=True),MagicMock(return_value=False)
+        with patch.object(app,'internet_ok',return_value=False):
+            self.assertFalse(self.recover(lambda:False,connect,login))
+            connect.assert_not_called()
 
 class WifiRaceTests(unittest.TestCase):
     def test_online_after_scan_does_not_reconnect(self):
@@ -78,14 +98,12 @@ class WifiRaceTests(unittest.TestCase):
             client.connect.assert_not_called()
 
 class LoginPrivacyTests(unittest.TestCase):
-    def test_form_timeout_keeps_campus_connection(self):
-        with patch.object(app,'internet_ok',return_value=False), patch.object(app,'campus_wifi_connected',return_value=True), patch.object(app,'run_bounded',return_value=app.FORM_UNAVAILABLE_EXIT), patch.object(app,'ensure_campus_wifi') as connect:
-            self.assertFalse(app.recover_connection(lambda:False))
-            connect.assert_not_called()
     def test_sensitive_exception_message_not_logged(self):
-        with patch.object(app,'_login_once',side_effect=RuntimeError('sensitive-sentinel')):
-            with self.assertLogs('campus',level='WARNING') as logs:
-                self.assertFalse(app._login_in_process(lambda:False))
-            self.assertNotIn('sensitive-sentinel',' '.join(logs.output))
+        failed=MagicMock()
+        failed.done.return_value=True
+        failed.result.side_effect=RuntimeError('sensitive-sentinel')
+        with self.assertLogs('campus',level='WARNING') as logs:
+            app._collect([[failed,0.0]],app.RetryPolicy(),300)
+        self.assertNotIn('sensitive-sentinel',' '.join(logs.output))
 
 if __name__=='__main__': unittest.main()

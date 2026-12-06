@@ -1,8 +1,14 @@
 """Offline Edge regression tests; no campus requests or real credentials."""
 import os
 import unittest
-from playwright.sync_api import sync_playwright
-import campus_auth as app
+
+try:
+    from playwright.sync_api import sync_playwright
+except ImportError:
+    # The browser path is an optional extra; keep discovery working without it.
+    sync_playwright = None
+
+import portal_browser as app
 
 # Minimal form reproducing observed portal IDs, hidden select, custom menu and
 # login handler's select.value read. The menu intentionally has no load handler.
@@ -25,7 +31,7 @@ const ok=document.querySelector('select.domain').value==='@study'
 document.querySelector('#result').textContent=ok?'accepted':'rejected';};</script>
 </body></html>'''
 
-@unittest.skipUnless(os.environ.get('CAMPUS_BROWSER_TEST') == '1', 'Opt-in offline Edge tests')
+@unittest.skipUnless(sync_playwright and os.environ.get('CAMPUS_BROWSER_TEST') == '1', 'Opt-in offline Edge tests')
 class PortalBrowserTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):

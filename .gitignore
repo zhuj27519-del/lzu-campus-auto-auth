@@ -13,3 +13,4 @@ playwright-report/
 test-results/
 test-result.txt
 test-details.txt
+config.json

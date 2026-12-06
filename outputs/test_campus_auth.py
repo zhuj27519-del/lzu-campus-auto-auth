@@ -2,7 +2,7 @@ import unittest
 from unittest.mock import patch, MagicMock
 import urllib.error
 import threading
-import campus_auth as app
+import campus_core as app
 
 class ConnectivityTests(unittest.TestCase):
     def test_success_does_not_wait_for_stalled_provider(self):
